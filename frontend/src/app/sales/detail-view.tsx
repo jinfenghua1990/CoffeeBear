@@ -152,20 +152,24 @@ export default function SalesDetailView({ initial }: { initial?: DetailInitial }
   const [exporting, setExporting] = useState(false);
   const [exportMsg, setExportMsg] = useState("");
 
-  /** 导出当前筛选条件下的全部明细（不受分页限制，成本口径与页面同一函数）。 */
-  async function exportDetail() {
+  /** 导出明细：full=true 忽略筛选、全量全字段；否则按当前筛选条件导出（不受分页限制）。 */
+  async function exportDetail(full = false) {
     setExporting(true);
     setErr("");
     setExportMsg("");
     try {
-      const p = new URLSearchParams();
-      if (q.trim()) p.set("q", q.trim());
-      if (platform) p.set("platform", platform);
-      if (skuFilter) p.set("sku", skuFilter);
-      if (status) p.set("status", status);
-      if (startDate) p.set("start_date", startDate);
-      if (endDate) p.set("end_date", endDate);
-      const response = await authenticatedFetch(`/api/v1/sales-file/detail/export?${p.toString()}`, { cache: "no-store" });
+      let requestUrl = "/api/v1/sales-file/detail/export-all";
+      if (!full) {
+        const p = new URLSearchParams();
+        if (q.trim()) p.set("q", q.trim());
+        if (platform) p.set("platform", platform);
+        if (skuFilter) p.set("sku", skuFilter);
+        if (status) p.set("status", status);
+        if (startDate) p.set("start_date", startDate);
+        if (endDate) p.set("end_date", endDate);
+        requestUrl = `/api/v1/sales-file/detail/export?${p.toString()}`;
+      }
+      const response = await authenticatedFetch(requestUrl, { cache: "no-store" });
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
         throw new Error(typeof payload?.detail === "string" ? payload.detail : `导出失败（${response.status}）`);
@@ -184,7 +188,9 @@ export default function SalesDetailView({ initial }: { initial?: DetailInitial }
       const count = Number(response.headers.get("x-export-row-count") || 0);
       const orders = Number(response.headers.get("x-export-order-count") || 0);
       setExportMsg(
-        `已导出 ${orders.toLocaleString("zh-CN")} 单 / ${count.toLocaleString("zh-CN")} 行明细（含「订单汇总」表，成本与毛利带公式）`,
+        full
+          ? `已全量导出 ${orders.toLocaleString("zh-CN")} 单 / ${count.toLocaleString("zh-CN")} 行明细（全部字段，含「订单汇总」表，成本与毛利带公式）`
+          : `已导出 ${orders.toLocaleString("zh-CN")} 单 / ${count.toLocaleString("zh-CN")} 行明细（含「订单汇总」表，成本与毛利带公式）`,
       );
     } catch (caught) {
       setErr(caught instanceof Error ? caught.message : String(caught));
@@ -417,12 +423,21 @@ export default function SalesDetailView({ initial }: { initial?: DetailInitial }
         </select>
         <button
           type="button"
-          onClick={() => void exportDetail()}
+          onClick={() => void exportDetail(false)}
           disabled={exporting}
           title="导出当前筛选条件下的全部明细（不受分页限制）：「订单汇总」表按订单去重、成本与毛利带公式并带合计，「销售明细」表为订单×货品行，两表与页面同一口径"
           className="rounded-md border border-indigo-200 bg-white px-3 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-50 disabled:cursor-wait disabled:opacity-50"
         >
           {exporting ? "导出中…" : "导出 Excel"}
+        </button>
+        <button
+          type="button"
+          onClick={() => void exportDetail(true)}
+          disabled={exporting}
+          title="忽略当前筛选条件，导出库内全部销售数据和全部字段，不设行数上限"
+          className="rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-600 hover:bg-indigo-100 disabled:cursor-wait disabled:opacity-50"
+        >
+          {exporting ? "导出中…" : "全量导出"}
         </button>
         <div className="relative" ref={pickerRef}>
           <button

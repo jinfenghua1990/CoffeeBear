@@ -353,20 +353,21 @@ def _serialize_detail_rows(db: Session, rows: list, end_date: date | None) -> li
     return out_rows
 
 
-@router.get("/detail/export")
-def sales_detail_export(
-    q: str = Query(""),
-    platform: str = Query(""),
-    sku: str = Query(""),
-    status: str = Query(""),
-    start_date: date | None = Query(None),
-    end_date: date | None = Query(None),
-    db: Session = Depends(get_db),
-) -> Response:
-    """导出当前筛选条件下的全部销售明细 XLSX（与页面同一数据源与成本口径，不受分页限制）。
+def _build_detail_export(
+    db: Session,
+    *,
+    q: str,
+    platform: str,
+    sku: str,
+    status: str,
+    start_date: date | None,
+    end_date: date | None,
+    limit: int | None,
+) -> tuple[bytes, int, int]:
+    """销售明细 XLSX：常规导出带行数上限，全量导出传 limit=None 不截断。
 
     成本/毛利列与「全部销售明细」页完全同一函数计算；缺入库成本的行在「成本提示」
-    列标注，避免导出后误把已覆盖部分当成完整毛利。
+    列标注，避免导出后误把已覆盖部分当成完整毛利。两个入口共用全部字段列。
     """
     from app.services.data_export_service import _workbook
 
@@ -374,16 +375,14 @@ def sales_detail_export(
         db, q=q, platform=platform, sku=sku, status=status,
         start_date=start_date, end_date=end_date,
     )
-    rows = (
-        _detail_base(db, cond)
-        .order_by(
-            SalesOrder.ordered_at.desc().nullslast(),
-            SalesOrder.order_no.desc(),
-            SalesOrderItem.id,
-        )
-        .limit(MAX_EXPORT_ROWS)
-        .all()
+    query = _detail_base(db, cond).order_by(
+        SalesOrder.ordered_at.desc().nullslast(),
+        SalesOrder.order_no.desc(),
+        SalesOrderItem.id,
     )
+    if limit is not None:
+        query = query.limit(limit)
+    rows = query.all()
     out_rows = _serialize_detail_rows(db, rows, end_date)
     headers = [label for _key, label in DETAIL_EXPORT_COLUMNS]
     export_rows = [
@@ -420,15 +419,54 @@ def sales_detail_export(
         ("订单汇总", [label for _key, label in ORDER_EXPORT_COLUMNS], order_rows),
         ("销售明细", headers, export_rows),
     ])
-    span = f"{start_date.isoformat()}_{end_date.isoformat()}" if start_date and end_date else date.today().isoformat()
-    filename = f"销售明细-核验-{span}.xlsx"
+    return content, len(export_rows), len(seen_orders)
+
+
+def _detail_export_response(
+    content: bytes,
+    row_count: int,
+    order_count: int,
+    filename: str,
+) -> Response:
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}",
-            "X-Export-Row-Count": str(len(export_rows)),
-            "X-Export-Order-Count": str(len(seen_orders)),
+            "X-Export-Row-Count": str(row_count),
+            "X-Export-Order-Count": str(order_count),
             "Cache-Control": "no-store",
         },
+    )
+
+
+@router.get("/detail/export")
+def sales_detail_export(
+    q: str = Query(""),
+    platform: str = Query(""),
+    sku: str = Query(""),
+    status: str = Query(""),
+    start_date: date | None = Query(None),
+    end_date: date | None = Query(None),
+    db: Session = Depends(get_db),
+) -> Response:
+    """导出当前筛选条件下的销售明细 XLSX（不受分页限制，最多 5 万行）。"""
+    content, row_count, order_count = _build_detail_export(
+        db, q=q, platform=platform, sku=sku, status=status,
+        start_date=start_date, end_date=end_date, limit=MAX_EXPORT_ROWS,
+    )
+    span = f"{start_date.isoformat()}_{end_date.isoformat()}" if start_date and end_date else date.today().isoformat()
+    return _detail_export_response(content, row_count, order_count, f"销售明细-核验-{span}.xlsx")
+
+
+@router.get("/detail/export-all")
+def sales_detail_export_all(db: Session = Depends(get_db)) -> Response:
+    """全量导出：忽略页面筛选，导出库内全部销售订单明细，全部字段，不设行数上限。"""
+    content, row_count, order_count = _build_detail_export(
+        db, q="", platform="", sku="", status="",
+        start_date=None, end_date=None, limit=None,
+    )
+    return _detail_export_response(
+        content, row_count, order_count,
+        f"销售明细-全量-{date.today().isoformat()}.xlsx",
     )

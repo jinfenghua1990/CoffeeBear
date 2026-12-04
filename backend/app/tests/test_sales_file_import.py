@@ -413,6 +413,42 @@ def test_detail_export_uses_same_scope_and_cost_as_page(client, db_session, tmp_
     _cleanup_sales_fixtures(db_session)
 
 
+def test_full_export_ignores_filters_and_row_cap(client, db_session, tmp_path, monkeypatch):
+    """全量导出：忽略筛选、不受 5 万行上限限制，且带全部字段。"""
+    from io import BytesIO
+
+    from app.api.v1 import sales_file as sales_file_api
+
+    monkeypatch.setattr(service.settings, "DATA_DIR", str(tmp_path))
+    _make_sku(db_session, "JYTEST-SKU-FULL", "JYTEST-SKU-FULL")
+    content = _xlsx([
+        _ITEM_HEADER,
+        ["JYTEST-FULL-1", "PDD", "已完成", "JYTEST-SKU-FULL", "全量测试货品", 1, 10, 10],
+        ["JYTEST-FULL-2", "TM", "已完成", "JYTEST-SKU-FULL", "全量测试货品", 2, 10, 20],
+    ])
+    imported = client.post(
+        "/api/v1/sales-file/import",
+        files={"file": ("销售单查询.xlsx", content, "application/octet-stream")},
+    )
+    assert imported.status_code == 200, imported.text
+
+    # 把常规导出上限压到 1 行，用来验证全量导出确实不读该上限
+    monkeypatch.setattr(sales_file_api, "MAX_EXPORT_ROWS", 1)
+    limited = client.get("/api/v1/sales-file/detail/export", params={"q": "JYTEST-FULL-"})
+    assert limited.headers["x-export-row-count"] == "1"
+
+    full = client.get("/api/v1/sales-file/detail/export-all")
+    assert full.status_code == 200, full.text
+    assert int(full.headers["x-export-row-count"]) >= 2
+    sheet = load_workbook(BytesIO(full.content))["销售明细"]
+    headers = [c.value for c in sheet[1]]
+    assert len(headers) == len(sales_file_api.DETAIL_EXPORT_COLUMNS)
+    order_nos = {row[0] for row in sheet.iter_rows(min_row=2, values_only=True)}
+    assert {"JYTEST-FULL-1", "JYTEST-FULL-2"}.issubset(order_nos)
+
+    _cleanup_sales_fixtures(db_session)
+
+
 def test_detail_export_splits_order_amount_to_sku_lines_by_cost_ratio(client, db_session, tmp_path, monkeypatch):
     """子 SKU 拆解：行成本 = 数量 × 入库加权单价，订单实付按行成本占比分摊，缺成本退回行金额占比。"""
     from datetime import datetime, timezone
